@@ -489,6 +489,7 @@ if (trackForm) {
     // before this goes to production.
     const TRACK_API_COMPANY_ID = 1;
     const TRACK_API_BASE = 'https://core.onlinexpress.co.in/api/b2c';
+    const TRACK_API_B2B_BASE = 'https://core.onlinexpress.co.in/api/b2b';
     const TRACK_API_ADMIN_BEARER = '3016|GEhADJbmWvT5SU2LFircz4lPzb3nCeSoBcZwq8Yh1262df0d';
 
     // Cached short-lived access token, minted on demand and reused
@@ -524,32 +525,42 @@ if (trackForm) {
     };
 
     const fetchTrackingByNumber = async (trackingNo) => {
-        const callTrack = (token) => fetch(
-            `${TRACK_API_BASE}/track/${encodeURIComponent(trackingNo)}?company_id=${TRACK_API_COMPANY_ID}`,
-            {
-                headers: {
-                    'Accept': 'application/json',
-                    'Authorization': `Bearer ${token}`,
-                },
+        const fetchFromApi = async (apiBase) => {
+            const callTrack = (token) => fetch(
+                `${apiBase}/track/${encodeURIComponent(trackingNo)}?company_id=${TRACK_API_COMPANY_ID}`,
+                {
+                    headers: {
+                        'Accept': 'application/json',
+                        'Authorization': `Bearer ${token}`,
+                    },
+                }
+            );
+
+            let token = await getTrackAccessToken();
+            let res = await callTrack(token);
+
+            // Token may have expired between page load and this lookup —
+            // mint a fresh one and retry exactly once.
+            if (res.status === 401) {
+                token = await getTrackAccessToken(true);
+                res = await callTrack(token);
             }
-        );
 
-        let token = await getTrackAccessToken();
-        let res = await callTrack(token);
+            if (res.status === 404) return null;
+            if (!res.ok) throw new Error('Tracking request failed with status ' + res.status);
 
-        // Token may have expired between page load and this lookup —
-        // mint a fresh one and retry exactly once.
-        if (res.status === 401) {
-            token = await getTrackAccessToken(true);
-            res = await callTrack(token);
-        }
+            const json = await res.json();
+            const shipment = json && json.data ? json.data : json;
+            const message = json && (json.message || (shipment && shipment.message));
+            if (typeof message === 'string' && /shipment not found/i.test(message)) return null;
+            return shipment;
+        };
 
-        if (res.status === 404) return null; // no shipment for this number
-        if (!res.ok) throw new Error('Tracking request failed with status ' + res.status);
+        const b2cShipment = await fetchFromApi(TRACK_API_BASE);
+        if (b2cShipment) return { shipment: b2cShipment, source: 'b2c' };
 
-        const json = await res.json();
-        // Unwrap a { data: {...} } envelope if the API uses one.
-        return json && json.data ? json.data : json;
+        const b2bShipment = await fetchFromApi(TRACK_API_B2B_BASE);
+        return b2bShipment ? { shipment: b2bShipment, source: 'b2b' } : null;
     };
 
     // Caches the last-looked-up shipment(s) by docket number so
@@ -566,10 +577,194 @@ if (trackForm) {
     const resultWrap = document.getElementById('trackResultWrap');
     const resultTableHost = document.getElementById('trackResultTable');
     const downloadBtn = document.getElementById('trackDownloadBtn');
+    const viewPodBtn = document.getElementById('trackViewPodBtn');
+    const podStatus = document.getElementById('trackPodStatus');
+    const podFilesHost = document.getElementById('trackPodFiles');
+    let b2bShipments = [];
+    let podFilesVisible = false;
 
     const historyModal = document.getElementById('trackHistoryModal');
     const historyContent = document.getElementById('trackHistoryContent');
     const historyClose = document.getElementById('trackHistoryClose');
+
+    const parsePodUrls = (value) => {
+        let files = value;
+        for (let attempt = 0; attempt < 2 && typeof files === 'string'; attempt++) {
+            const rawValue = files.trim();
+            if (!rawValue) return [];
+            try {
+                files = JSON.parse(rawValue);
+            } catch {
+                files = [rawValue];
+            }
+        }
+
+        const candidates = Array.isArray(files) ? files : [files];
+        return candidates.flatMap(file => {
+            if (typeof file !== 'string' || !file.trim()) return [];
+            try {
+                const url = new URL(file.trim(), window.location.origin);
+                return url.protocol === 'http:' || url.protocol === 'https:' ? [url.href] : [];
+            } catch {
+                return [];
+            }
+        });
+    };
+
+    const collectPodFiles = () => {
+        const groups = new Map();
+        b2bShipments.forEach(shipment => {
+            const consignmentNo = shipment.docket_number || shipment.vendor_tracking_no || 'Consignment number unavailable';
+            if (!groups.has(consignmentNo)) groups.set(consignmentNo, []);
+            const files = groups.get(consignmentNo);
+            const histories = Array.isArray(shipment.shipment_histories)
+                ? shipment.shipment_histories
+                : [];
+            histories.forEach(history => {
+                parsePodUrls(history?.status_proof_image)
+                    .forEach(url => files.push(url));
+            });
+        });
+
+        return [...groups].map(([consignmentNo, urls]) => ({
+            consignmentNo,
+            files: urls.map(url => {
+                const path = new URL(url).pathname;
+                const encodedName = path.split('/').filter(Boolean).pop() || 'Proof of delivery';
+                let name = encodedName;
+                try {
+                    name = decodeURIComponent(encodedName);
+                } catch {
+                    // Keep the original filename when the URL contains malformed encoding.
+                }
+
+                return {
+                    url,
+                    name,
+                    isImage: /\.(avif|gif|jpe?g|png|svg|webp)$/i.test(path),
+                    isPdf: /\.pdf$/i.test(path),
+                };
+            }),
+        }));
+    };
+
+    const hidePodFiles = () => {
+        if (podFilesHost) {
+            podFilesHost.hidden = true;
+            podFilesHost.replaceChildren();
+        }
+        podFilesVisible = false;
+        if (viewPodBtn) viewPodBtn.textContent = 'View POD';
+    };
+
+    const renderPodFiles = (groups) => {
+        const fileCount = groups.reduce((count, group) => count + group.files.length, 0);
+        const section = document.createElement('section');
+        section.className = 'track-pod-card';
+        section.setAttribute('aria-labelledby', 'trackPodFilesTitle');
+
+        const header = document.createElement('header');
+        header.className = 'track-pod-card__header';
+        const heading = document.createElement('div');
+        heading.className = 'track-pod-card__heading';
+
+        const icon = document.createElement('span');
+        icon.className = 'track-pod-card__icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.textContent = '✓';
+
+        const headingText = document.createElement('div');
+        const title = document.createElement('h4');
+        title.id = 'trackPodFilesTitle';
+        title.textContent = 'Shipment Proof Documents';
+        const summary = document.createElement('p');
+        summary.textContent = `${fileCount} ${fileCount === 1 ? 'document' : 'documents'} across ${groups.length} ${groups.length === 1 ? 'consignment' : 'consignments'}`;
+        headingText.append(title, summary);
+        heading.append(icon, headingText);
+
+        const closeButton = document.createElement('button');
+        closeButton.type = 'button';
+        closeButton.className = 'track-pod-card__close';
+        closeButton.setAttribute('aria-label', 'Hide proof of delivery files');
+        closeButton.textContent = 'Hide';
+        closeButton.addEventListener('click', hidePodFiles);
+        header.append(heading, closeButton);
+
+        groups.forEach(group => {
+            const groupSection = document.createElement('section');
+            groupSection.className = 'track-pod-group';
+            const groupHeading = document.createElement('h5');
+            groupHeading.className = 'track-pod-group__heading';
+            groupHeading.textContent = `Consignment No. ${group.consignmentNo}`;
+            groupSection.appendChild(groupHeading);
+
+            const list = document.createElement('ul');
+            list.className = 'track-pod-list';
+            list.setAttribute('aria-label', `Proof documents for consignment ${group.consignmentNo}`);
+            group.files.forEach(file => {
+                const item = document.createElement('li');
+                item.className = 'track-pod-file';
+
+                const fileIcon = document.createElement('span');
+                fileIcon.className = 'track-pod-file__icon';
+                fileIcon.setAttribute('aria-hidden', 'true');
+                if (file.isImage) {
+                    const image = document.createElement('img');
+                    image.src = file.url;
+                    image.alt = '';
+                    image.loading = 'lazy';
+                    fileIcon.appendChild(image);
+                } else {
+                    fileIcon.textContent = file.isPdf ? 'PDF' : 'FILE';
+                }
+
+                const details = document.createElement('div');
+                details.className = 'track-pod-file__details';
+                const type = document.createElement('span');
+                type.className = 'track-pod-file__eyebrow';
+                type.textContent = file.isPdf ? 'PDF DOCUMENT' : file.isImage ? 'IMAGE' : 'DOCUMENT';
+                const name = document.createElement('span');
+                name.className = 'track-pod-file__name';
+                name.textContent = file.name;
+                name.title = file.name;
+                details.append(type, name);
+
+                const openLink = document.createElement('a');
+                openLink.className = 'track-pod-file__open';
+                openLink.href = file.url;
+                openLink.target = '_blank';
+                openLink.rel = 'noopener noreferrer';
+                openLink.setAttribute('aria-label', `Open ${file.name} for consignment ${group.consignmentNo} in a new tab`);
+                openLink.textContent = 'Open';
+                item.append(fileIcon, details, openLink);
+                list.appendChild(item);
+            });
+            groupSection.appendChild(list);
+            section.appendChild(groupSection);
+        });
+
+        section.prepend(header);
+        podFilesHost.replaceChildren(section);
+        podFilesHost.hidden = false;
+        podFilesVisible = true;
+        viewPodBtn.textContent = 'PODs shown below';
+        podStatus.textContent = '';
+    };
+
+    viewPodBtn && viewPodBtn.addEventListener('click', () => {
+        if (podFilesVisible) {
+            hidePodFiles();
+            return;
+        }
+
+        const groups = collectPodFiles().filter(group => group.files.length);
+        if (!groups.length) {
+            podStatus.textContent = 'No proof of delivery is available for this shipment.';
+            return;
+        }
+
+        renderPodFiles(groups);
+    });
 
     const placeholders = {
         awb: 'Enter AWB number(s), separated by spaces',
@@ -780,9 +975,15 @@ if (trackForm) {
 
     const renderResults = (shipments, queriedValues) => {
         resultTableHost.innerHTML = '';
+        hidePodFiles();
 
         const list = Array.isArray(shipments) ? shipments : [shipments];
-        const found = list.filter(Boolean);
+        const found = list.filter(result => result && result.shipment);
+        b2bShipments = found
+            .filter(result => result.source === 'b2b')
+            .map(result => result.shipment);
+        if (viewPodBtn) viewPodBtn.hidden = b2bShipments.length === 0;
+        if (podStatus) podStatus.textContent = '';
 
         if (!found.length) {
             resultTableHost.innerHTML =
@@ -791,7 +992,10 @@ if (trackForm) {
             return;
         }
 
-        resultTableHost.appendChild(buildResultsTable(list, queriedValues));
+        resultTableHost.appendChild(buildResultsTable(
+            list.map(result => result?.shipment || null),
+            queriedValues
+        ));
         resultWrap.hidden = false;
 
         const headerEl = document.getElementById('header');

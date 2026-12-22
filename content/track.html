@@ -40,7 +40,7 @@
     <header class="site-header" id="header">
         <div class="container header-inner">
             <a href="../index.html" class="logo">
-                <img src="https://b2c.onlinexpress.co.in/assets/images/company/onlinexpress-logo.png" alt="OnlineXpress"
+                <img src="https://app.onlinexpress.co.in/assets/images/company/onlinexpress-logo.png" alt="OnlineXpress"
                     class="logo-img logo-img--full">
                 <img src="assets/images/OnlineXpress-Logo-circle.png" alt="OnlineXpress"
                     class="logo-img logo-img--compact">
@@ -169,8 +169,8 @@
             <div class="header-actions">
                 <a href="track.html" class="btn btn-ghost">Track
                     Order</a>
-                <a href="https://b2c.onlinexpress.co.in/" target="_blank" class="btn btn-ghost desktop-only">Log in</a>
-                <a href="https://b2c.onlinexpress.co.in/#/auth/register" target="_blank" class="btn btn-primary">Sign Up
+                <a href="https://app.onlinexpress.co.in/" target="_blank" class="btn btn-ghost desktop-only">Log in</a>
+                <a href="https://app.onlinexpress.co.in/#/auth/register" target="_blank" class="btn btn-primary">Sign Up
                     Free</a>
                 <button class="hamburger" id="hamburger" aria-label="Toggle menu" aria-expanded="false">
                     <span></span><span></span><span></span>
@@ -245,9 +245,14 @@
                 <div class="track-result-wrap" id="trackResultWrap" hidden>
                     <div class="track-result-actions">
                         <h3>Search Results</h3>
-                        <button type="button" class="btn btn-outline" id="trackDownloadBtn">Download Result</button>
+                        <div class="track-result-buttons">
+                            <button type="button" class="btn btn-outline" id="trackDownloadBtn">Download Result</button>
+                            <button type="button" class="btn btn-outline" id="trackViewPodBtn" hidden>View POD</button>
+                        </div>
+                        <p class="track-pod-status" id="trackPodStatus" role="status" aria-live="polite"></p>
                     </div>
                     <div class="track-result-table-wrap" id="trackResultTable"></div>
+                    <div class="track-pod-files" id="trackPodFiles" hidden></div>
                 </div>
             </div>
         </section>
@@ -266,7 +271,7 @@
     <footer class="site-footer">
         <div class="container footer-grid">
             <div class="footer-brand">
-                <img src="https://b2c.onlinexpress.co.in/assets/images/company/onlinexpress-logo.png" alt="OnlineXpress"
+                <img src="https://app.onlinexpress.co.in/assets/images/company/onlinexpress-logo.png" alt="OnlineXpress"
                     class="logo-img footer-logo-img">
                 <p>India's multi-courier shipping platform for modern D2C and eCommerce businesses.</p>
                 <div class="social-row">
